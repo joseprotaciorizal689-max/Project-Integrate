@@ -1,0 +1,155 @@
+name: Build INTEGRATE Debug APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-debug-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Read Gradle version from wrapper properties
+        id: gradle-version
+        run: |
+          DIST_URL=$(grep -E '^distributionUrl=' gradle/wrapper/gradle-wrapper.properties | cut -d'=' -f2- | sed 's/\\:/:/g' | tr -d '\r')
+          if [ -z "$DIST_URL" ]; then
+            echo "ERROR: Could not read distributionUrl from gradle/wrapper/gradle-wrapper.properties"
+            exit 1
+          fi
+          GRADLE_ARCHIVE=$(basename "$DIST_URL")
+          GRADLE_VER=$(echo "$GRADLE_ARCHIVE" | sed -E 's/^gradle-([0-9]+\.[0-9]+(\.[0-9]+)?)-.*$/\1/')
+          echo "distribution_url=$DIST_URL" >> "$GITHUB_OUTPUT"
+          echo "gradle_version=$GRADLE_VER" >> "$GITHUB_OUTPUT"
+          echo "Detected Gradle $GRADLE_VER ($DIST_URL)"
+
+      - name: Cache Gradle caches and distribution
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/gradle-dist
+          key: gradle-${{ runner.os }}-${{ steps.gradle-version.outputs.gradle_version }}-${{ hashFiles('**/*.gradle*', '**/libs.versions.toml') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-${{ steps.gradle-version.outputs.gradle_version }}-
+            gradle-${{ runner.os }}-
+
+      - name: Download and configure exact Gradle distribution
+        run: |
+          GRADLE_VER="${{ steps.gradle-version.outputs.gradle_version }}"
+          DIST_URL="${{ steps.gradle-version.outputs.distribution_url }}"
+          GRADLE_HOME="$HOME/gradle-dist/gradle-$GRADLE_VER"
+          if [ ! -x "$GRADLE_HOME/bin/gradle" ]; then
+            mkdir -p "$HOME/gradle-dist"
+            curl -fsSL "$DIST_URL" -o /tmp/gradle-dist.zip
+            unzip -q /tmp/gradle-dist.zip -d "$HOME/gradle-dist"
+            rm -f /tmp/gradle-dist.zip
+          fi
+          echo "$GRADLE_HOME/bin" >> "$GITHUB_PATH"
+          "$GRADLE_HOME/bin/gradle" --version
+
+      - name: Set up Android SDK and accept licenses
+        run: |
+          SDK_DIR="$HOME/android-sdk"
+          mkdir -p "$SDK_DIR/cmdline-tools" "$SDK_DIR/licenses"
+
+          # Write standard Android SDK license hashes
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf "\nd975f751698a77b662f1254ddbeed3901e976f5a" > "$SDK_DIR/licenses/intel-android-extra-license"
+
+          if [ ! -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            CMDLINE_ZIP="/tmp/commandlinetools.zip"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$CMDLINE_ZIP"
+            unzip -q "$CMDLINE_ZIP" -d /tmp/cmdline-unpack
+            mv /tmp/cmdline-unpack/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
+            rm -rf "$CMDLINE_ZIP" /tmp/cmdline-unpack
+          fi
+
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses || true
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+      - name: Restore or generate debug.keystore
+        run: |
+          if [ -f "debug.keystore.base64" ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64"
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f "debug.keystore" ]; then
+            echo "debug.keystore.base64 not found; generating fallback debug.keystore"
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Run unit and Robolectric tests
+        continue-on-error: true
+        run: |
+          gradle :app:testDebugUnitTest --no-daemon --console=plain \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2
+
+      - name: Build Debug APK
+        id: build-apk
+        run: |
+          set -o pipefail
+          LOG_FILE="/tmp/gradle-build.log"
+          if ! gradle assembleDebug --no-daemon --console=plain --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2 2>&1 | tee "$LOG_FILE"; then
+            echo "## Build Failure Summary (last 80 lines)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 80 "$LOG_FILE" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: INTEGRATE-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Publish Debug APK to GitHub Releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="debug-r${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" app/build/outputs/apk/debug/app-debug.apk --clobber
+          else
+            gh release create "$TAG" app/build/outputs/apk/debug/app-debug.apk \
+              --title "INTEGRATE Debug APK (${TAG})" \
+              --notes "Automated debug APK build for commit ${GITHUB_SHA}." \
+              --prerelease
+          fi

@@ -1,0 +1,6 @@
+{
+  "name": "INTEGRATE",
+  "description": "Intelligent Calculus & Mathematics Learning Environment with multi-level lessons, symbolic math engine, interactive graphing, handwriting workspace, and AI tutor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">INTEGRATE</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_curriculum">Curriculum</string>
+    <string name="nav_practice">Practice</string>
+    <string name="nav_lab">Lab</string>
+    <string name="nav_notebook">Notebook</string>
+    <string name="nav_tutor">Tutor</string>
+    <string name="nav_settings">Settings</string>
+    <string name="offline_ready_badge">Offline Engine Active</string>
+    <string name="ai_firebase_notice">Cloud AI tutoring requires enabling Firebase AI Logic or configuring a custom endpoint in Settings. Deterministic symbolic math tutoring works offline.</string>
+</resources>
